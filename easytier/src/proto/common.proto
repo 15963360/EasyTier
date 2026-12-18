@@ -77,6 +77,8 @@ message FlagsInConfig {
   bool disable_upnp = 40;
   bool disable_relay_data = 41;
   bool enable_udp_broadcast_relay = 42;
+  bool enable_tcp_stun_keepalive = 43;
+  uint32 tcp_stun_keepalive_interval_secs = 44;
 }
 
 message RpcDescriptor {

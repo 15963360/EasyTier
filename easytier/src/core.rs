@@ -486,6 +486,22 @@ struct NetworkOptions {
 
     #[arg(
         long,
+        env = "ET_ENABLE_TCP_STUN_KEEPALIVE",
+        help = t!("core_clap.enable_tcp_stun_keepalive").to_string(),
+        num_args = 0..=1,
+        default_missing_value = "true"
+    )]
+    enable_tcp_stun_keepalive: Option<bool>,
+
+    #[arg(
+        long,
+        env = "ET_TCP_STUN_KEEPALIVE_INTERVAL",
+        help = t!("core_clap.tcp_stun_keepalive_interval").to_string()
+    )]
+    tcp_stun_keepalive_interval: Option<u32>,
+
+    #[arg(
+        long,
         env = "ET_ENABLE_UDP_BROADCAST_RELAY",
         help = t!("core_clap.enable_udp_broadcast_relay").to_string(),
         num_args = 0..=1,
@@ -681,6 +697,15 @@ struct NetworkOptions {
         num_args = 0..
     )]
     stun_servers_v6: Option<Vec<String>>,
+
+    #[arg(
+        long,
+        env = "ET_TCP_STUN_SERVERS",
+        value_delimiter = ',',
+        help = t!("core_clap.tcp_stun_servers").to_string(),
+        num_args = 0..
+    )]
+    tcp_stun_servers: Option<Vec<String>>,
 
     #[arg(
         long,
@@ -1151,6 +1176,12 @@ impl NetworkOptions {
             .disable_sym_hole_punching
             .unwrap_or(f.disable_sym_hole_punching);
         f.disable_upnp = self.disable_upnp.unwrap_or(f.disable_upnp);
+        f.enable_tcp_stun_keepalive = self
+            .enable_tcp_stun_keepalive
+            .unwrap_or(f.enable_tcp_stun_keepalive);
+        f.tcp_stun_keepalive_interval_secs = self
+            .tcp_stun_keepalive_interval
+            .unwrap_or(f.tcp_stun_keepalive_interval_secs);
         f.enable_udp_broadcast_relay = self
             .enable_udp_broadcast_relay
             .unwrap_or(f.enable_udp_broadcast_relay);
@@ -1182,6 +1213,12 @@ impl NetworkOptions {
             let mut old_stun_servers_v6 = cfg.get_stun_servers_v6().unwrap_or_default();
             old_stun_servers_v6.extend(stun_servers_v6.iter().cloned());
             cfg.set_stun_servers_v6(Some(old_stun_servers_v6));
+        }
+
+        if let Some(tcp_stun_servers) = &self.tcp_stun_servers {
+            let mut old_tcp_stun_servers = cfg.get_tcp_stun_servers().unwrap_or_default();
+            old_tcp_stun_servers.extend(tcp_stun_servers.iter().cloned());
+            cfg.set_tcp_stun_servers(Some(old_tcp_stun_servers));
         }
         Ok(())
     }
@@ -1288,6 +1325,9 @@ fn parse_cli() -> Cli {
     }
     if let Some(stun_servers_v6) = &mut cli.network_options.stun_servers_v6 {
         stun_servers_v6.retain(|s| !s.trim().is_empty());
+    }
+    if let Some(tcp_stun_servers) = &mut cli.network_options.tcp_stun_servers {
+        tcp_stun_servers.retain(|s| !s.trim().is_empty());
     }
     cli
 }
@@ -1496,6 +1536,10 @@ async fn run_main(cli: Cli) -> anyhow::Result<()> {
             log::warn!("terminate signal received, exiting...");
         }
     }
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = manager.retain_network_instance(Vec::new());
+    })
+    .await;
     Ok(())
 }
 

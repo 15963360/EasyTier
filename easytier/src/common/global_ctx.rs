@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, hash_map::DefaultHasher},
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::DefaultHasher},
     hash::Hasher,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
@@ -218,6 +218,7 @@ pub struct GlobalCtx {
     stun_info_collection: Mutex<Arc<dyn StunInfoCollectorTrait>>,
 
     running_listeners: Mutex<Vec<url::Url>>,
+    dynamic_mapped_listeners: Mutex<BTreeMap<url::Url, url::Url>>,
     advertised_ipv6_public_addr_prefix: Mutex<Option<cidr::Ipv6Cidr>>,
 
     flags: ArcSwap<Flags>,
@@ -335,6 +336,7 @@ impl GlobalCtx {
             stun_info_collection: Mutex::new(stun_info_collector),
 
             running_listeners: Mutex::new(Vec::new()),
+            dynamic_mapped_listeners: Mutex::new(BTreeMap::new()),
             advertised_ipv6_public_addr_prefix: Mutex::new(None),
 
             flags: ArcSwap::new(Arc::new(flags)),
@@ -522,6 +524,49 @@ impl GlobalCtx {
         if !l.contains(&url) {
             l.push(url);
         }
+    }
+
+    pub fn set_dynamic_mapped_listener(
+        &self,
+        local_listener: url::Url,
+        mapped_listener: url::Url,
+    ) -> Option<url::Url> {
+        self.dynamic_mapped_listeners
+            .lock()
+            .unwrap()
+            .insert(local_listener, mapped_listener)
+    }
+
+    pub fn remove_dynamic_mapped_listener(&self, local_listener: &url::Url) -> Option<url::Url> {
+        self.dynamic_mapped_listeners
+            .lock()
+            .unwrap()
+            .remove(local_listener)
+    }
+
+    pub fn get_dynamic_mapped_listeners(&self) -> Vec<url::Url> {
+        self.dynamic_mapped_listeners
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn get_effective_mapped_listeners(&self) -> Vec<url::Url> {
+        let mut ret = Vec::new();
+        let mut seen = BTreeSet::new();
+        for u in self
+            .config
+            .get_mapped_listeners()
+            .into_iter()
+            .chain(self.get_dynamic_mapped_listeners())
+        {
+            if seen.insert(u.clone()) {
+                ret.push(u);
+            }
+        }
+        ret
     }
 
     pub fn get_vpn_portal_cidr(&self) -> Option<cidr::Ipv4Cidr> {

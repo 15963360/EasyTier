@@ -184,6 +184,12 @@ core_clap:
   disable_upnp:
     en: "disable runtime UPnP/NAT-PMP port mapping for eligible listeners; automatic port mapping is enabled by default"
     zh-CN: "禁用符合条件监听器的运行时 UPnP/NAT-PMP 端口映射；自动端口映射默认开启"
+  enable_tcp_stun_keepalive:
+    en: "enable same-port TCP STUN probing and persistent keepalive for fixed IPv4 TCP listeners to advertise dynamic public TCP endpoints under NAT1"
+    zh-CN: "为固定端口 IPv4 TCP 监听器启用同端口 TCP STUN 探测与长连接保活，并在 NAT1 环境下自动广播动态公网 TCP 地址"
+  tcp_stun_keepalive_interval:
+    en: "keepalive interval in seconds for fixed-port TCP STUN probing (default: 25, range: 5-300)"
+    zh-CN: "固定端口 TCP STUN 保活间隔（秒，默认 25，范围 5-300）"
   enable_udp_broadcast_relay:
     en: "Windows only: capture local UDP broadcast packets from physical interfaces and forward them to EasyTier peers. Helps games to find rooms in local network. Requires administrator privileges."
     zh-CN: "仅 Windows：捕获物理网卡上的本机 UDP 广播包并转发给 EasyTier 对等节点，帮助局域网游戏发现房间。需要管理员权限。"
@@ -259,6 +265,9 @@ core_clap:
   stun_servers_v6:
     en: "Override default STUN servers, IPv6; If configured but empty, IPv6 STUN servers are not used"
     zh-CN: "覆盖内置的默认 IPv6 STUN server 列表；如果设置了但是为空，则不使用 IPv6 STUN servers；如果没设置，则使用默认 IPv6 STUN server 列表"
+  tcp_stun_servers:
+    en: "Override default TCP STUN servers used by fixed-port TCP STUN keepalive; If configured but empty, TCP STUN probing is disabled"
+    zh-CN: "覆盖固定端口 TCP STUN 保活使用的默认 TCP STUN 服务器列表；如果设置了但是为空，则不执行 TCP STUN 探测"
   secure_mode:
     en: "if true, enable secure mode. default is false"
     zh-CN: "如果为true，则启用安全模式。默认值为false"

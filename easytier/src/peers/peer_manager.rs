@@ -1969,12 +1969,16 @@ impl PeerManager {
             hostname: self.global_ctx.get_hostname(),
             stun_info: Some(self.global_ctx.get_stun_info_collector().get_stun_info()),
             inst_id: self.global_ctx.get_id().to_string(),
-            listeners: self
-                .global_ctx
-                .get_running_listeners()
-                .iter()
-                .map(|x| x.to_string())
-                .collect(),
+            listeners: {
+                let mut seen = std::collections::BTreeSet::new();
+                self.global_ctx
+                    .get_running_listeners()
+                    .into_iter()
+                    .chain(self.global_ctx.get_dynamic_mapped_listeners())
+                    .filter(|u| seen.insert(u.clone()))
+                    .map(|x| x.to_string())
+                    .collect()
+            },
             config: self.global_ctx.config.dump(),
             version: EASYTIER_VERSION.to_string(),
             feature_flag: Some(self.global_ctx.get_feature_flags()),

@@ -17,13 +17,19 @@ const TCP_MTU_BYTES: usize = 2000;
 pub struct TcpTunnelListener {
     addr: url::Url,
     listener: Option<TcpListener>,
+    reuse_addr: Option<bool>,
 }
 
 impl TcpTunnelListener {
     pub fn new(addr: url::Url) -> Self {
+        Self::new_with_reuse_addr(addr, None)
+    }
+
+    pub fn new_with_reuse_addr(addr: url::Url, reuse_addr: Option<bool>) -> Self {
         TcpTunnelListener {
             addr,
             listener: None,
+            reuse_addr,
         }
     }
 
@@ -61,7 +67,11 @@ impl TunnelListener for TcpTunnelListener {
         self.listener = None;
 
         let addr = SocketAddr::from_url(self.addr.clone(), IpVersion::Both).await?;
-        let listener = bind::<TcpListener>().addr(addr).only_v6(true).call()?;
+        let listener = bind::<TcpListener>()
+            .addr(addr)
+            .only_v6(true)
+            .maybe_reuse_addr(self.reuse_addr)
+            .call()?;
 
         self.addr
             .set_port(Some(listener.local_addr()?.port()))
@@ -331,7 +341,7 @@ mod tests {
     #[tokio::test]
     async fn test_alloc_port() {
         // v4
-        let mut listener = TcpTunnelListener::new("tcp://0.0.0.0:0".parse().unwrap());
+        let mut listener = TcpTunnelListener::new_with_reuse_addr("tcp://0.0.0.0:0".parse().unwrap(), Some(true));
         listener.listen().await.unwrap();
         let port = listener.local_url().port().unwrap();
         assert!(port > 0);
@@ -341,5 +351,68 @@ mod tests {
         listener.listen().await.unwrap();
         let port = listener.local_url().port().unwrap();
         assert!(port > 0);
+    }
+
+    #[tokio::test]
+    async fn tcp_listener_coexists_with_same_port_reuseaddr_outbound_client() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut listener = TcpTunnelListener::new_with_reuse_addr("tcp://0.0.0.0:0".parse().unwrap(), Some(true));
+        listener.listen().await.unwrap();
+        let port = listener.local_url().port().unwrap();
+
+        let mock_remote = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_remote_addr = mock_remote.local_addr().unwrap();
+
+        // Outbound client socket sets SO_REUSEADDR and binds the same local port as TcpTunnelListener.
+        let sock = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .unwrap();
+        sock.set_nonblocking(true).unwrap();
+        sock.set_reuse_address(true).unwrap();
+        #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
+        sock.set_reuse_port(true).unwrap();
+
+        let bind_addr: SocketAddr = format!("0.0.0.0:{port}").parse().unwrap();
+        sock.bind(&socket2::SockAddr::from(bind_addr)).unwrap();
+
+        let tokio_sock = TcpSocket::from_std_stream(sock.into());
+        let remote_accept = tokio::spawn(async move {
+            let (mut s, peer) = mock_remote.accept().await.unwrap();
+            let mut buf = [0u8; 4];
+            s.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping");
+            s.write_all(b"pong").await.unwrap();
+            peer
+        });
+
+        let mut outbound = tokio_sock.connect(mock_remote_addr).await.unwrap();
+        outbound.write_all(b"ping").await.unwrap();
+        let mut resp = [0u8; 4];
+        outbound.read_exact(&mut resp).await.unwrap();
+        assert_eq!(&resp, b"pong");
+        let observed_peer = remote_accept.await.unwrap();
+        assert_eq!(observed_peer.port(), port);
+
+        // Listener accept() must remain unaffected and continue accepting inbound connections.
+        let accept_task = tokio::spawn(async move {
+            let tunnel = listener.accept().await.unwrap();
+            crate::tunnel::common::tests::_tunnel_echo_server(tunnel, true).await;
+        });
+
+        let mut connector = TcpTunnelConnector::new(format!("tcp://127.0.0.1:{port}").parse().unwrap());
+        let client_tunnel = connector.connect().await.unwrap();
+        let (mut recv, mut send) = client_tunnel.split();
+        use futures::{SinkExt, StreamExt};
+        let payload = b"hello-inbound".to_vec();
+        send.send(crate::tunnel::packet_def::ZCPacket::new_with_payload(&payload))
+            .await
+            .unwrap();
+        let echoed = recv.next().await.unwrap().unwrap();
+        assert_eq!(echoed.payload(), payload.as_slice());
+        accept_task.await.unwrap();
     }
 }

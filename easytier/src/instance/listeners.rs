@@ -1,19 +1,27 @@
 use std::{
     fmt::Debug,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr, SocketAddrV4},
     str::FromStr,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use anyhow::Context;
 use async_trait::async_trait;
-use tokio::task::JoinSet;
+use tokio::{
+    sync::watch,
+    task::{JoinHandle, JoinSet},
+};
 
 use crate::{
     common::{
         error::Error,
         global_ctx::{ArcGlobalCtx, GlobalCtxEvent},
         netns::NetNS,
+        tcp_stun_keepalive::{
+            clamp_keepalive_interval, default_tcp_stun_servers, run_tcp_stun_keepalive,
+        },
+        upnp::{self, PortMappingLease},
     },
     peers::peer_manager::PeerManager,
     tunnel::{
@@ -29,7 +37,15 @@ pub fn create_listener_by_url(
 ) -> Result<Box<dyn TunnelListener>, Error> {
     Ok(match l.try_into()? {
         TunnelScheme::Ip(scheme) => match scheme {
-            IpScheme::Tcp => TcpTunnelListener::new(l.clone()).boxed(),
+            IpScheme::Tcp => {
+                let enable_reuse_addr = global_ctx.get_flags().enable_tcp_stun_keepalive
+                    && upnp::should_map_tcp_listener(l);
+                TcpTunnelListener::new_with_reuse_addr(
+                    l.clone(),
+                    enable_reuse_addr.then_some(true),
+                )
+                .boxed()
+            }
             IpScheme::Udp => UdpTunnelListener::new(l.clone()).boxed(),
             #[cfg(feature = "wireguard")]
             IpScheme::Wg => {
@@ -91,6 +107,7 @@ pub type ListenerCreator = Box<dyn ListenerCreatorTrait>;
 struct ListenerFactory {
     creator_fn: Arc<ListenerCreator>,
     must_succ: bool,
+    is_fixed_ipv4_tcp: bool,
 }
 
 pub struct ListenerManager<H> {
@@ -99,16 +116,19 @@ pub struct ListenerManager<H> {
     listeners: Vec<ListenerFactory>,
     peer_manager: Weak<H>,
 
+    shutdown_tx: watch::Sender<bool>,
     tasks: JoinSet<()>,
 }
 
 impl<H: TunnelHandlerForListener + Send + Sync + 'static + Debug> ListenerManager<H> {
     pub fn new(global_ctx: ArcGlobalCtx, peer_manager: Arc<H>) -> Self {
+        let (shutdown_tx, _) = watch::channel(false);
         Self {
             global_ctx: global_ctx.clone(),
             net_ns: global_ctx.net_ns.clone(),
             listeners: Vec::new(),
             peer_manager: Arc::downgrade(&peer_manager),
+            shutdown_tx,
             tasks: JoinSet::new(),
         }
     }
@@ -135,12 +155,13 @@ impl<H: TunnelHandlerForListener + Send + Sync + 'static + Debug> ListenerManage
             };
             let ctx = self.global_ctx.clone();
 
+            let is_fixed_ipv4_tcp = upnp::should_map_tcp_listener(&l);
             let listener = l.clone();
-            self.add_listener(
+            self.add_listener_internal(
                 move || create_listener_by_url(&listener, ctx.clone()).unwrap(),
                 true,
-            )
-            .await?;
+                is_fixed_ipv4_tcp,
+            );
 
             if self.global_ctx.config.get_flags().enable_ipv6
                 && !is_url_host_ipv6(&l)
@@ -169,24 +190,124 @@ impl<H: TunnelHandlerForListener + Send + Sync + 'static + Debug> ListenerManage
         creator: C,
         must_succ: bool,
     ) -> Result<(), Error> {
-        self.listeners.push(ListenerFactory {
-            creator_fn: Arc::new(Box::new(creator)),
-            must_succ,
-        });
+        self.add_listener_internal(creator, must_succ, false);
         Ok(())
     }
 
-    #[tracing::instrument(skip(creator))]
+    fn add_listener_internal<C: ListenerCreatorTrait + 'static>(
+        &mut self,
+        creator: C,
+        must_succ: bool,
+        is_fixed_ipv4_tcp: bool,
+    ) {
+        self.listeners.push(ListenerFactory {
+            creator_fn: Arc::new(Box::new(creator)),
+            must_succ,
+            is_fixed_ipv4_tcp,
+        });
+    }
+
+    fn parse_fixed_ipv4_bind_addr(local_url: &url::Url) -> Option<SocketAddrV4> {
+        let port = local_url.port().filter(|p| *p > 0)?;
+        let ip: Ipv4Addr = local_url.host_str()?.parse().ok()?;
+        Some(SocketAddrV4::new(ip, port))
+    }
+
+    fn spawn_fixed_tcp_nat_helper(
+        global_ctx: ArcGlobalCtx,
+        local_url: url::Url,
+        mut round_cancel_rx: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut lease: Option<PortMappingLease> = None;
+
+            if !global_ctx.get_flags().disable_upnp {
+                let mapping_res = tokio::select! {
+                    res = upnp::try_start_tcp_port_mapping(&global_ctx, &local_url) => Some(res),
+                    res = round_cancel_rx.changed() => {
+                        if res.is_err() || *round_cancel_rx.borrow() {
+                            None
+                        } else {
+                            Some(upnp::try_start_tcp_port_mapping(&global_ctx, &local_url).await)
+                        }
+                    }
+                };
+                match mapping_res {
+                    Some(Ok(m)) => lease = m,
+                    Some(Err(err)) => {
+                        tracing::warn!(
+                            ?err,
+                            %local_url,
+                            "failed to establish tcp upnp/nat-pmp port mapping, continue without upnp"
+                        );
+                    }
+                    None => {
+                        return;
+                    }
+                }
+            }
+
+            if !*round_cancel_rx.borrow() {
+                let flags = global_ctx.get_flags();
+                if flags.enable_tcp_stun_keepalive {
+                    if let Some(bind_addr) = Self::parse_fixed_ipv4_bind_addr(&local_url) {
+                        let servers = global_ctx
+                            .config
+                            .get_tcp_stun_servers()
+                            .unwrap_or_else(default_tcp_stun_servers);
+                        let interval =
+                            clamp_keepalive_interval(flags.tcp_stun_keepalive_interval_secs);
+                        run_tcp_stun_keepalive(
+                            global_ctx.clone(),
+                            local_url.clone(),
+                            bind_addr,
+                            servers,
+                            interval,
+                            round_cancel_rx.clone(),
+                        )
+                        .await;
+                    } else {
+                        tracing::warn!(
+                            %local_url,
+                            "skip tcp stun keepalive: listener does not have a valid fixed ipv4 socket address"
+                        );
+                    }
+                } else if lease.is_some() {
+                    while !*round_cancel_rx.borrow() {
+                        if round_cancel_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            global_ctx.remove_dynamic_mapped_listener(&local_url);
+            if let Some(lease) = lease {
+                lease.close().await;
+            }
+        })
+    }
+
+    #[tracing::instrument(skip(creator, shutdown_rx))]
     async fn run_listener(
         creator: Arc<ListenerCreator>,
         peer_manager: Weak<H>,
         global_ctx: ArcGlobalCtx,
+        is_fixed_ipv4_tcp: bool,
+        mut shutdown_rx: watch::Receiver<bool>,
     ) {
         let mut err_count = 0;
         loop {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+
             let mut l = (creator)();
-            let _g = global_ctx.net_ns.guard();
-            match l.listen().await {
+            let listen_res = {
+                let _g = global_ctx.net_ns.guard();
+                l.listen().await
+            };
+            match listen_res {
                 Ok(_) => {
                     err_count = 0;
                     global_ctx.add_running_listener(l.local_url());
@@ -202,12 +323,49 @@ impl<H: TunnelHandlerForListener + Send + Sync + 'static + Debug> ListenerManage
                     if err_count > 5 {
                         return;
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = shutdown_rx.changed() => {
+                            if *shutdown_rx.borrow() {
+                                return;
+                            }
+                        }
+                    }
                     continue;
                 }
             }
+
+            let helper = if is_fixed_ipv4_tcp {
+                let (round_cancel_tx, round_cancel_rx) = watch::channel(false);
+                let handle = Self::spawn_fixed_tcp_nat_helper(
+                    global_ctx.clone(),
+                    l.local_url(),
+                    round_cancel_rx,
+                );
+                Some((round_cancel_tx, handle))
+            } else {
+                None
+            };
+
+            let mut should_exit = false;
             loop {
-                let ret = match l.accept().await {
+                let accept_res = tokio::select! {
+                    ret = l.accept() => Some(ret),
+                    res = shutdown_rx.changed() => {
+                        if res.is_err() || *shutdown_rx.borrow() {
+                            should_exit = true;
+                            None
+                        } else {
+                            continue;
+                        }
+                    }
+                };
+
+                let Some(accept_res) = accept_res else {
+                    break;
+                };
+
+                let ret = match accept_res {
                     Ok(ret) => ret,
                     Err(e) => {
                         global_ctx.issue_event(GlobalCtxEvent::ListenerAcceptFailed(
@@ -215,7 +373,6 @@ impl<H: TunnelHandlerForListener + Send + Sync + 'static + Debug> ListenerManage
                             format!("error: {:?}, retry listen later...", e),
                         ));
                         tracing::error!(?e, ?l, "listener accept error");
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                         break;
                     }
                 };
@@ -252,6 +409,25 @@ impl<H: TunnelHandlerForListener + Send + Sync + 'static + Debug> ListenerManage
                     }
                 });
             }
+
+            drop(l);
+            if let Some((round_cancel_tx, handle)) = helper {
+                let _ = round_cancel_tx.send(true);
+                let _ = handle.await;
+            }
+
+            if should_exit {
+                return;
+            }
+
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        return;
+                    }
+                }
+            }
         }
     }
 
@@ -270,10 +446,21 @@ impl<H: TunnelHandlerForListener + Send + Sync + 'static + Debug> ListenerManage
                 listener.creator_fn.clone(),
                 self.peer_manager.clone(),
                 self.global_ctx.clone(),
+                listener.is_fixed_ipv4_tcp,
+                self.shutdown_tx.subscribe(),
             ));
         }
 
         Ok(())
+    }
+
+    pub async fn shutdown(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            while self.tasks.join_next().await.is_some() {}
+        })
+        .await;
+        self.tasks.abort_all();
     }
 }
 

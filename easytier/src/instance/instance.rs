@@ -1228,7 +1228,7 @@ impl Instance {
                 _request: ListMappedListenerRequest,
             ) -> Result<ListMappedListenerResponse, rpc_types::error::Error> {
                 let mut ret = ListMappedListenerResponse::default();
-                let urls = weak_upgrade(&self.0)?.config.get_mapped_listeners();
+                let urls = weak_upgrade(&self.0)?.get_effective_mapped_listeners();
                 let mapped_listeners: Vec<MappedListener> = urls
                     .into_iter()
                     .map(|u| MappedListener {
@@ -1593,6 +1593,7 @@ impl Instance {
     }
 
     pub async fn clear_resources(&mut self) {
+        self.listener_manager.lock().await.shutdown().await;
         self.peer_manager.clear_resources().await;
         #[cfg(feature = "tun")]
         let _ = self.nic_ctx.lock().await.take();

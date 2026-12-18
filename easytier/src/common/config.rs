@@ -14,7 +14,7 @@ use strum::{Display, EnumString, VariantArray};
 use tokio::io::AsyncReadExt as _;
 
 use crate::{
-    common::stun::StunInfoCollector,
+    common::{stun::StunInfoCollector, tcp_stun_keepalive::default_tcp_stun_servers},
     instance::dns_server::DEFAULT_ET_DNS_ZONE,
     proto::{
         acl::Acl,
@@ -73,6 +73,8 @@ pub fn gen_default_flags() -> Flags {
         disable_upnp: false,
         disable_relay_data: false,
         enable_udp_broadcast_relay: false,
+        enable_tcp_stun_keepalive: false,
+        tcp_stun_keepalive_interval_secs: crate::common::tcp_stun_keepalive::DEFAULT_KEEPALIVE_INTERVAL_SECS,
     }
 }
 
@@ -239,6 +241,11 @@ pub trait ConfigLoader: Send + Sync {
 
     fn get_stun_servers_v6(&self) -> Option<Vec<String>>;
     fn set_stun_servers_v6(&self, servers: Option<Vec<String>>);
+
+    fn get_tcp_stun_servers(&self) -> Option<Vec<String>> {
+        None
+    }
+    fn set_tcp_stun_servers(&self, _servers: Option<Vec<String>>) {}
 
     fn get_secure_mode(&self) -> Option<SecureModeConfig>;
     fn set_secure_mode(&self, secure_mode: Option<SecureModeConfig>);
@@ -563,6 +570,7 @@ struct Config {
     udp_whitelist: Option<Vec<String>>,
     stun_servers: Option<Vec<String>>,
     stun_servers_v6: Option<Vec<String>>,
+    tcp_stun_servers: Option<Vec<String>>,
 
     credential_file: Option<PathBuf>,
     source: Option<ConfigSourceConfig>,
@@ -999,6 +1007,14 @@ impl ConfigLoader for TomlConfigLoader {
         self.config.lock().unwrap().stun_servers_v6 = servers;
     }
 
+    fn get_tcp_stun_servers(&self) -> Option<Vec<String>> {
+        self.config.lock().unwrap().tcp_stun_servers.clone()
+    }
+
+    fn set_tcp_stun_servers(&self, servers: Option<Vec<String>>) {
+        self.config.lock().unwrap().tcp_stun_servers = servers;
+    }
+
     fn get_secure_mode(&self) -> Option<SecureModeConfig> {
         self.config.lock().unwrap().secure_mode.clone()
     }
@@ -1060,6 +1076,9 @@ impl ConfigLoader for TomlConfigLoader {
         }
         if config.stun_servers_v6 == Some(StunInfoCollector::get_default_servers_v6()) {
             config.stun_servers_v6 = None;
+        }
+        if config.tcp_stun_servers == Some(default_tcp_stun_servers()) {
+            config.tcp_stun_servers = None;
         }
         toml::to_string_pretty(&config).unwrap()
     }
@@ -2071,5 +2090,38 @@ enable_encryption = ${MIXED_ENCRYPTION}
         remove_env_var("MIXED_MTU");
         remove_env_var("MIXED_ENCRYPTION");
         remove_env_var("MIXED_LISTEN_PORT");
+    }
+
+    #[test]
+    fn test_tcp_stun_keepalive_config_compat_and_override() {
+        let legacy_toml = r#"
+instance_name = "legacy"
+[flags]
+default_protocol = "tcp"
+"#;
+        let legacy = TomlConfigLoader::new_from_str(legacy_toml).unwrap();
+        let legacy_flags = legacy.get_flags();
+        assert!(!legacy_flags.enable_tcp_stun_keepalive);
+        assert_eq!(legacy_flags.tcp_stun_keepalive_interval_secs, 25);
+        assert!(legacy.get_tcp_stun_servers().is_none());
+
+        let custom_toml = r#"
+instance_name = "tcp-stun"
+tcp_stun_servers = ["fwa.lifesizecloud.com:3478", "stun.antisip.com:3478"]
+[flags]
+enable_tcp_stun_keepalive = true
+tcp_stun_keepalive_interval_secs = 30
+"#;
+        let custom = TomlConfigLoader::new_from_str(custom_toml).unwrap();
+        let custom_flags = custom.get_flags();
+        assert!(custom_flags.enable_tcp_stun_keepalive);
+        assert_eq!(custom_flags.tcp_stun_keepalive_interval_secs, 30);
+        assert_eq!(
+            custom.get_tcp_stun_servers(),
+            Some(vec![
+                "fwa.lifesizecloud.com:3478".to_string(),
+                "stun.antisip.com:3478".to_string(),
+            ])
+        );
     }
 }

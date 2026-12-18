@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::{collections::BTreeSet, net::SocketAddr};
 
 use crate::{
     common::global_ctx::ArcGlobalCtx,
@@ -44,12 +44,13 @@ impl DirectConnectorRpc for DirectConnectorManagerRpcServer {
         _: GetIpListRequest,
     ) -> rpc_types::error::Result<GetIpListResponse> {
         let mut ret = self.global_ctx.get_ip_collector().collect_ip_addrs().await;
+        let mut seen_listeners = BTreeSet::new();
         ret.listeners = self
             .global_ctx
-            .config
-            .get_mapped_listeners()
+            .get_effective_mapped_listeners()
             .into_iter()
             .chain(self.global_ctx.get_running_listeners())
+            .filter(|u| seen_listeners.insert(u.clone()))
             .map(Into::into)
             .collect();
         remove_easytier_managed_ipv6s(&mut ret, &self.global_ctx);
@@ -132,5 +133,66 @@ mod tests {
 
         assert_eq!(ip_list.public_ipv6, None);
         assert_eq!(ip_list.interface_ipv6s, vec![physical_ipv6.into()]);
+    }
+
+    #[tokio::test]
+    async fn get_ip_list_merges_static_and_dynamic_mapped_listeners_without_duplicates() {
+        use crate::proto::{
+            peer_rpc::{DirectConnectorRpc, GetIpListRequest},
+            rpc_types::controller::BaseController,
+        };
+
+        let global_ctx = get_mock_global_ctx();
+        let static_url: url::Url = "tcp://1.1.1.1:11010".parse().unwrap();
+        let local_tcp: url::Url = "tcp://0.0.0.0:11012".parse().unwrap();
+        let dynamic_v1: url::Url = "tcp://183.228.145.74:41001".parse().unwrap();
+        let dynamic_v2: url::Url = "tcp://183.228.145.74:41002".parse().unwrap();
+
+        global_ctx
+            .config
+            .set_mapped_listeners(Some(vec![static_url.clone()]));
+        global_ctx.add_running_listener(local_tcp.clone());
+        global_ctx.set_dynamic_mapped_listener(local_tcp.clone(), dynamic_v1.clone());
+
+        let server = super::DirectConnectorManagerRpcServer::new(global_ctx.clone());
+        let resp = server
+            .get_ip_list(BaseController::default(), GetIpListRequest {})
+            .await
+            .unwrap();
+        let urls: Vec<url::Url> = resp.listeners.into_iter().map(Into::into).collect();
+        assert_eq!(
+            urls,
+            vec![static_url.clone(), dynamic_v1.clone(), local_tcp.clone()]
+        );
+
+        // Updating dynamic port replaces old mapping rather than accumulating stale ones.
+        global_ctx.set_dynamic_mapped_listener(local_tcp.clone(), dynamic_v2.clone());
+        let resp2 = server
+            .get_ip_list(BaseController::default(), GetIpListRequest {})
+            .await
+            .unwrap();
+        let urls2: Vec<url::Url> = resp2.listeners.into_iter().map(Into::into).collect();
+        assert_eq!(
+            urls2,
+            vec![static_url.clone(), dynamic_v2.clone(), local_tcp.clone()]
+        );
+
+        // Duplicate static/dynamic URL is deduplicated.
+        global_ctx.set_dynamic_mapped_listener(local_tcp.clone(), static_url.clone());
+        let resp3 = server
+            .get_ip_list(BaseController::default(), GetIpListRequest {})
+            .await
+            .unwrap();
+        let urls3: Vec<url::Url> = resp3.listeners.into_iter().map(Into::into).collect();
+        assert_eq!(urls3, vec![static_url.clone(), local_tcp.clone()]);
+
+        // Removing expired dynamic mapping removes it from broadcast list.
+        global_ctx.remove_dynamic_mapped_listener(&local_tcp);
+        let resp4 = server
+            .get_ip_list(BaseController::default(), GetIpListRequest {})
+            .await
+            .unwrap();
+        let urls4: Vec<url::Url> = resp4.listeners.into_iter().map(Into::into).collect();
+        assert_eq!(urls4, vec![static_url, local_tcp]);
     }
 }
