@@ -101,6 +101,7 @@ const bool_flags: BoolFlag[] = [
   { field: 'disable_udp_hole_punching', help: 'disable_udp_hole_punching_help' },
   { field: 'enable_udp_broadcast_relay', help: 'enable_udp_broadcast_relay_help' },
   { field: 'disable_upnp', help: 'disable_upnp_help' },
+  { field: 'enable_tcp_stun_keepalive', help: 'enable_tcp_stun_keepalive_help' },
   { field: 'disable_sym_hole_punching', help: 'disable_sym_hole_punching_help' },
   { field: 'enable_magic_dns', help: 'enable_magic_dns_help' },
   { field: 'enable_private_mode', help: 'enable_private_mode_help' },
@@ -237,6 +238,32 @@ watch(() => curNetwork.value, syncNormalizedNetwork, { immediate: true, deep: fa
                       <span class="pi pi-question-circle ml-2 self-center" v-tooltip="t(flag.help)"></span>
                     </div>
 
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="curNetwork.enable_tcp_stun_keepalive" class="flex flex-col gap-y-2">
+                <div class="flex flex-row gap-x-9 flex-wrap">
+                  <div class="flex flex-col gap-2 basis-5/12 grow">
+                    <div class="flex">
+                      <label for="tcp_stun_keepalive_interval_secs">{{ t('tcp_stun_keepalive_interval_secs') }}</label>
+                      <span class="pi pi-question-circle ml-2 self-center"
+                        v-tooltip="t('tcp_stun_keepalive_interval_secs_help')"></span>
+                    </div>
+                    <InputNumber id="tcp_stun_keepalive_interval_secs"
+                      v-model="curNetwork.tcp_stun_keepalive_interval_secs" :format="false" :min="5" :max="300"
+                      placeholder="25" fluid />
+                  </div>
+                </div>
+
+                <div class="flex flex-row gap-x-9 flex-wrap w-full">
+                  <div class="flex flex-col gap-2 grow p-fluid">
+                    <div class="flex">
+                      <label for="tcp_stun_servers">{{ t('tcp_stun_servers') }}</label>
+                      <span class="pi pi-question-circle ml-2 self-center" v-tooltip="t('tcp_stun_servers_help')"></span>
+                    </div>
+                    <AutoComplete id="tcp_stun_servers" v-model="curNetwork.tcp_stun_servers"
+                      :placeholder="t('tcp_stun_servers_placeholder')" class="w-full" multiple fluid />
                   </div>
                 </div>
               </div>

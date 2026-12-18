@@ -101,6 +101,9 @@ message NetworkConfig {
   optional string ipv6_public_addr_prefix = 64;
   optional bool disable_relay_data = 65;
   optional bool enable_udp_broadcast_relay = 66;
+  optional bool enable_tcp_stun_keepalive = 67;
+  optional uint32 tcp_stun_keepalive_interval_secs = 68;
+  repeated string tcp_stun_servers = 69;
 }
 
 message PortForwardConfig {

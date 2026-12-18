@@ -166,6 +166,16 @@ enable_udp_broadcast_relay_help: "仅 Windows：捕获物理网卡上的本机 U
 disable_upnp: 禁用 UPnP
 disable_upnp_help: 禁用符合条件监听器的运行时 UPnP/NAT-PMP 端口映射；自动端口映射默认开启。
 
+enable_tcp_stun_keepalive: 固定端口 TCP STUN 保活
+enable_tcp_stun_keepalive_help: 为固定端口 IPv4 TCP 监听器启用同端口 TCP STUN 探测与长连接保活，在 NAT1 环境下自动广播动态公网 TCP 地址，配合 UPnP 实现纯 IPv4 TCP 直连穿透。
+
+tcp_stun_keepalive_interval_secs: TCP STUN 保活间隔（秒）
+tcp_stun_keepalive_interval_secs_help: 固定端口 TCP STUN 保活请求发送间隔（范围 5-300 秒，默认 25 秒）。
+
+tcp_stun_servers: 自定义 TCP STUN 服务器
+tcp_stun_servers_help: 覆盖内置的支持 TCP 的 STUN 服务器列表（格式 host:port）；留空则使用内置默认列表。
+tcp_stun_servers_placeholder: 留空使用默认列表，如 fwa.lifesizecloud.com:3478
+
 disable_sym_hole_punching: 禁用对称NAT打洞
 disable_sym_hole_punching_help: 禁用对称NAT的打洞（生日攻击），将对称NAT视为锥形NAT处理
 

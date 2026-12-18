@@ -165,6 +165,16 @@ enable_udp_broadcast_relay_help: "Windows only: capture local UDP broadcast pack
 disable_upnp: Disable UPnP
 disable_upnp_help: Disable runtime UPnP/NAT-PMP port mapping for eligible listeners; automatic port mapping is enabled by default.
 
+enable_tcp_stun_keepalive: Fixed-Port TCP STUN Keepalive
+enable_tcp_stun_keepalive_help: Enable same-port TCP STUN probing and persistent keepalive for fixed IPv4 TCP listeners to advertise dynamic public TCP endpoints under NAT1, working with UPnP for direct IPv4 TCP traversal.
+
+tcp_stun_keepalive_interval_secs: TCP STUN Keepalive Interval (s)
+tcp_stun_keepalive_interval_secs_help: Interval in seconds between TCP STUN binding keepalive requests (range 5-300, default 25).
+
+tcp_stun_servers: Custom TCP STUN Servers
+tcp_stun_servers_help: Override built-in TCP-capable STUN server list (host:port); leave empty to use built-in defaults.
+tcp_stun_servers_placeholder: Leave empty for defaults, e.g. fwa.lifesizecloud.com:3478
+
 disable_sym_hole_punching: Disable Symmetric NAT Hole Punching
 disable_sym_hole_punching_help: Disable special hole punching handling for symmetric NAT (based on birthday attack), treat symmetric NAT as cone NAT
 

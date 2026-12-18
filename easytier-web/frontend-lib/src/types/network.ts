@@ -135,6 +135,9 @@ export interface NetworkConfig {
   disable_udp_hole_punching?: boolean
   disable_upnp?: boolean
   enable_udp_broadcast_relay?: boolean
+  enable_tcp_stun_keepalive?: boolean
+  tcp_stun_keepalive_interval_secs?: number | null
+  tcp_stun_servers?: string[]
   disable_sym_hole_punching?: boolean
 
   enable_relay_network_whitelist?: boolean
@@ -213,6 +216,9 @@ export function DEFAULT_NETWORK_CONFIG(): NetworkConfig {
     disable_udp_hole_punching: false,
     disable_upnp: false,
     enable_udp_broadcast_relay: false,
+    enable_tcp_stun_keepalive: false,
+    tcp_stun_keepalive_interval_secs: 25,
+    tcp_stun_servers: [],
     disable_sym_hole_punching: false,
     enable_relay_network_whitelist: false,
     relay_network_whitelist: [],
@@ -247,6 +253,7 @@ export function normalizeNetworkConfig(config: NetworkConfig): NetworkConfig {
   const normalized: NetworkConfig = {
     ...config,
     peer_urls: cleanPeerUrls(config.peer_urls),
+    tcp_stun_servers: cleanPeerUrls(config.tcp_stun_servers),
   }
 
   const publicServerUrl = normalized.public_server_url?.trim() ?? ''
